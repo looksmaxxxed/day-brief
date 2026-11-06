@@ -1,0 +1,11 @@
+[Unit]
+Description=DayBrief at 10:00 Moscow time
+
+[Timer]
+OnCalendar=*-*-* 10:00:00 Europe/Moscow
+Persistent=true
+AccuracySec=1s
+Unit=day-brief.service
+
+[Install]
+WantedBy=timers.target

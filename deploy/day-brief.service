@@ -1,0 +1,23 @@
+[Unit]
+Description=DayBrief GitLab summary
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/day-brief
+ExecStart=/opt/day-brief/runtime/node --max-old-space-size=256 --env-file=/opt/day-brief/.env /opt/day-brief/dist/cli.js run
+TimeoutStartSec=30min
+CPUQuota=50%
+MemoryMax=512M
+MemorySwapMax=0
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/day-brief/data
