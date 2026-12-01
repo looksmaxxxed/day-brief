@@ -61,6 +61,9 @@ interface MergeRequest {
   merged_at: string | null;
   merge_user?: { id: number } | null;
   merged_by?: { id: number } | null;
+  target_branch?: string;
+  merge_commit_sha?: string | null;
+  squash_commit_sha?: string | null;
   changes_count?: string;
 }
 
@@ -282,13 +285,34 @@ export class Gitlab {
       }
       return { id: project.id, name: project.name, items: [] };
     }
+    const mergeRequests = await this.list<MergeRequest>(
+      `${prefix}/merge_requests`,
+      {
+        scope: 'all',
+        state: 'all',
+        updated_after: period.from,
+        order_by: 'updated_at',
+        sort: 'asc',
+        // updated_before здесь потерял бы MR, обновлённые ещё раз после конца периода.
+      },
+    );
+    const mergePushes = new Set<string>();
+    const squashCommits = new Set<string>();
+    for (const mr of mergeRequests) {
+      if (mr.squash_commit_sha) squashCommits.add(mr.squash_commit_sha);
+      if (!inPeriod(mr.merged_at, period) || !mr.target_branch) continue;
+      for (const sha of [mr.merge_commit_sha, mr.squash_commit_sha]) {
+        if (sha) mergePushes.add(`${mr.target_branch}:${sha}`);
+      }
+    }
     const own = new Map<string, OwnCommit>();
     const isOwn = (commit: Commit): boolean =>
       emails.has(commit.author_email.trim().toLowerCase());
     const add = (commit: Commit, action: Action): void => {
       if (!isOwn(commit)) return;
-      // Merge-коммит не считаем самостоятельной написанной задачей.
-      if ((commit.parent_ids?.length ?? 0) > 1) return;
+      // Служебные merge/squash-коммиты не означают, что пользователь написал их изменения.
+      if ((commit.parent_ids?.length ?? 0) > 1 || squashCommits.has(commit.id))
+        return;
       const existing = own.get(commit.id);
       if (existing) {
         if (
@@ -319,6 +343,12 @@ export class Gitlab {
     )) {
       const push = event.push_data!;
       if (push.action === 'removed' || push.ref_type === 'tag') continue;
+      if (
+        push.ref &&
+        push.commit_to &&
+        mergePushes.has(`${push.ref}:${push.commit_to}`)
+      )
+        continue;
       if (!push.commit_to || !push.ref) {
         throw new Error(
           `GitLab: push в ${project.path_with_namespace} не содержит списка коммитов (bulk push). Нельзя надёжно собрать этот период.`,
@@ -339,17 +369,6 @@ export class Gitlab {
       for (const commit of commits)
         add(commit, { kind: 'pushed', at: event.created_at });
     }
-    const mergeRequests = await this.list<MergeRequest>(
-      `${prefix}/merge_requests`,
-      {
-        scope: 'all',
-        state: 'all',
-        updated_after: period.from,
-        order_by: 'updated_at',
-        sort: 'asc',
-        // updated_before здесь потерял бы MR, обновлённые ещё раз после конца периода.
-      },
-    );
     mergeRequests.sort(
       (a, b) =>
         Number(b.author.id === userId) - Number(a.author.id === userId) ||
@@ -391,7 +410,8 @@ export class Gitlab {
           actions.push({ kind: 'closed', at: note.created_at });
         }
       }
-      if (!actions.length && !own.size) continue;
+      const hasWorkAction = actions.some((action) => action.kind !== 'merged');
+      if (!hasWorkAction && !own.size) continue;
       const versions = (await this.list<DiffVersion>(`${mrPrefix}/versions`))
         .filter(
           (version) => Date.parse(version.created_at) < Date.parse(period.to),
@@ -409,7 +429,7 @@ export class Gitlab {
       const linked = mrCommits.filter(
         (commit) => own.has(commit.id) && !assigned.has(commit.id),
       );
-      if (!actions.length && !linked.length) continue;
+      if (!hasWorkAction && !linked.length) continue;
       if (version) {
         const collected =
           version.state === 'collected' &&
